@@ -1,0 +1,76 @@
+# MediPal Local Docker Compose Stack
+#
+# Usage:
+#   1. With local Supabase CLI (`npx supabase start`):
+#      Supabase CLI already runs Mailpit on http://127.0.0.1:54324 (Web UI) and SMTP 127.0.0.1:54325.
+#      Run app containers only (avoiding duplicate Mailpit):
+#        docker compose up --build
+#
+#   2. With standalone Mailpit (when testing backend SMTP without `supabase start`):
+#        docker compose --profile standalone-mailpit up --build
+#      Standalone Mailpit Web UI: http://localhost:8025 | SMTP: localhost:1025 (or mailpit:1025 inside Docker)
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: medipal-api
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - medipal-net
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: medipal-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.reminder_worker"]
+    env_file:
+      - ./backend/.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - backend
+    networks:
+      - medipal-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: medipal-frontend
+    restart: unless-stopped
+    env_file:
+      - ./frontend/.env
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+    networks:
+      - medipal-net
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: medipal-mailpit
+    profiles: ["standalone-mailpit"]
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    networks:
+      - medipal-net
+
+networks:
+  medipal-net:
+    driver: bridge

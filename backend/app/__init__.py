@@ -1,0 +1,1 @@
+"""MediPal FastAPI backend package."""
