@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
@@ -115,16 +116,29 @@ def create_test_notification(
 def process_reminder_cycle(db: Session, now_utc: datetime | None = None) -> dict[str, int]:
     """Run one idempotent reminder scheduling & notification processing pass.
 
-    1. Generate upcoming reminders for active prescriptions.
-    2. Send due notifications for pending reminders reaching their scheduled/snoozed time.
-    3. Mark overdue pending reminders as missed after grace period and alert caregivers.
+    1. Acquire a PostgreSQL transaction advisory lock (when running on Postgres)
+       so overlapping cron calls never double-process reminders.
+    2. Generate upcoming reminders for active prescriptions.
+    3. Send due notifications for pending reminders reaching their scheduled/snoozed time.
+    4. Mark overdue pending reminders as missed after grace period and alert caregivers.
     """
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        acquired = db.execute(text("SELECT pg_try_advisory_xact_lock(74920183)")).scalar()
+        if not acquired:
+            return {
+                "generated_reminders": 0,
+                "due_notifications": 0,
+                "missed_marked": 0,
+                "caregiver_alerts": 0,
+                "skipped_due_to_lock": 1,
+            }
+
     settings = get_settings()
     now = ensure_utc(now_utc or datetime.now(timezone.utc))
     grace_delta = timedelta(minutes=settings.REMINDER_GRACE_MINUTES)
     due_horizon = now + timedelta(minutes=2)
 
-    generated_count = generate_reminders_for_all_active(db)
+    generated_count = generate_reminders_for_all_active(db, commit=False)
 
     pending_reminders = (
         db.query(Reminder)

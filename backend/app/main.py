@@ -10,6 +10,7 @@ from app.routes import (
     analytics,
     auth,
     caregivers,
+    cron,
     history,
     medicines,
     notifications,
@@ -32,6 +33,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
@@ -66,3 +68,4 @@ app.include_router(notifications.router)
 app.include_router(history.router)
 app.include_router(analytics.router)
 app.include_router(ai_assistant.router)
+app.include_router(cron.router)

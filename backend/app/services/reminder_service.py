@@ -94,7 +94,7 @@ def generate_reminders_for_prescription(
     return created_count
 
 
-def generate_reminders_for_all_active(db: Session) -> int:
+def generate_reminders_for_all_active(db: Session, commit: bool = True) -> int:
     """Generate upcoming reminders for every active prescription in the database."""
     active_prescriptions = (
         db.query(Prescription)
@@ -107,7 +107,10 @@ def generate_reminders_for_all_active(db: Session) -> int:
         tz_name = rx.patient.profile.timezone if rx.patient and rx.patient.profile else "UTC"
         total_created += generate_reminders_for_prescription(db, rx, tz_name=tz_name)
     if total_created:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     return total_created
 
 
