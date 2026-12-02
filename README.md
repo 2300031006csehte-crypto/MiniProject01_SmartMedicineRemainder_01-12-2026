@@ -2,7 +2,7 @@
 
 MediPal is a production-ready, elderly-friendly, three-tier Smart Medicine Reminder web application built for patients, senior citizens, and family caregivers.
 
-> **Workspace Note:** No pre-existing CLI files were present in `d:\calibo\Medipal`. MediPal includes both the full-stack three-tier web application and a shared CLI entrypoint (`backend/app/cli.py`) powered by the same backend business logic services.
+> **Workspace Note:** No pre-existing CLI files were present in `D:\calibo\MediPal`. MediPal includes both the full-stack three-tier web application and a shared CLI entrypoint (`backend/app/cli.py`) powered by the same backend business logic services.
 
 ---
 
@@ -134,12 +134,14 @@ Open `http://localhost:5173`.
 ## Running Tests
 
 ### Backend (`pytest`)
+
 ```bash
 cd backend
 .venv\Scripts\python.exe -m pytest -v
 ```
 
 ### Frontend (`vitest`)
+
 ```bash
 cd frontend
 npm test
@@ -158,10 +160,12 @@ npm run build
 ## Deployment Instructions
 
 ### 1. Supabase (Database & Auth)
+
 - Run `001_initial_schema.sql` and `002_rls_policies.sql` in Supabase SQL Editor.
 - Under **Authentication -> URL Configuration**, set **Site URL** to your Vercel domain (e.g. `https://medipal.vercel.app`) and add `https://medipal.vercel.app/reset-password` to **Redirect URLs**.
 
 ### 2. Render (Backend API + Background Worker)
+
 - Connect this repository on [Render](https://render.com) using the included `render.yaml` Blueprint (creates both `medipal-api` web service and `medipal-reminder-worker` background worker).
 - Configure secret environment variables on both services:
   - `DATABASE_URL`
@@ -171,6 +175,7 @@ npm run build
   - Email variables (`SMTP_*` or `RESEND_API_KEY`)
 
 ### 3. Vercel (Frontend)
+
 - Import `frontend/` as the Root Directory on [Vercel](https://vercel.com).
 - Build command: `npm run build` · Output directory: `dist`
 - Set environment variables in Vercel:
