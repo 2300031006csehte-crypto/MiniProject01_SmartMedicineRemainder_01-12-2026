@@ -1,5 +1,6 @@
 """MediPal AI Adherence Assistant routes."""
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -25,7 +26,7 @@ router = APIRouter(prefix="/api/ai", tags=["AI Assistant"])
 
 
 @router.post("/chat", response_model=AIChatResponse)
-def ai_chat(
+async def ai_chat(
     payload: AIChatRequest,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
@@ -35,13 +36,14 @@ def ai_chat(
         f"ai:chat:{current_user.id}:{client_ip(request)}",
         limit=get_settings().RATE_LIMIT_AI_PER_MINUTE,
     )
-    patient = resolve_authorized_patient(
+    patient = await asyncio.to_thread(
+        resolve_authorized_patient,
         db,
         current_user,
         patient_id=payload.patient_id,
         require_write=False,
     )
-    return ai_service.chat_with_assistant(
+    return await ai_service.chat_with_assistant(
         db,
         patient,
         user_message=payload.message,

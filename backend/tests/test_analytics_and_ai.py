@@ -100,3 +100,83 @@ def test_analytics_and_ai_endpoints(
         json={"message": "Show data", "patient_id": str(patient_user["patient"].id)},
     )
     assert unauth.status_code == 403
+
+
+def test_ai_chat_enforces_timeout_and_upstream_error_responses(
+    client: TestClient,
+    patient_user: dict,
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    import time
+
+    from app.config import get_settings
+    from app.services import ai_service
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-gemini-key-value")
+    get_settings.cache_clear()
+
+    try:
+        # 1. Timeout enforces HTTP 504 JSON response instead of hanging
+        monkeypatch.setattr(ai_service, "GEMINI_TIMEOUT_SECONDS", 0.05)
+
+        def _slow_gemini(_prompt: str, _prev_id: str | None = None):
+            time.sleep(0.3)
+            return ("too late", None)
+
+        with patch("app.services.ai_service._call_gemini", side_effect=_slow_gemini):
+            timeout_res = client.post(
+                "/api/ai/chat",
+                headers=patient_user["headers"],
+                json={"message": "Check timeout"},
+            )
+        assert timeout_res.status_code == 504
+        assert "timed out" in timeout_res.json()["detail"].lower()
+
+        # 2. Upstream error returns HTTP 502 JSON error without leaking API key
+        def _failing_gemini(_prompt: str, _prev_id: str | None = None):
+            raise RuntimeError("Upstream failed with test-secret-gemini-key-value")
+
+        with patch("app.services.ai_service._call_gemini", side_effect=_failing_gemini):
+            err_res = client.post(
+                "/api/ai/chat",
+                headers=patient_user["headers"],
+                json={"message": "Check error"},
+            )
+        assert err_res.status_code == 502
+        detail = err_res.json()["detail"]
+        assert "upstream error" in detail.lower()
+        assert "test-secret-gemini-key-value" not in detail
+        assert "[REDACTED]" in detail
+
+        # 3. _call_gemini passes explicit 25s timeout & attempts=1 retry_options to google-genai
+        captured: dict = {}
+
+        class _FakeClient:
+            def __init__(self, **kwargs):
+                captured["client_kwargs"] = kwargs
+                self.interactions = SimpleNamespace(create=self._create)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                captured["closed"] = True
+
+            def _create(self, **kwargs):
+                captured["create_kwargs"] = kwargs
+                return SimpleNamespace(output_text="On track!", id="int-999")
+
+        with patch("google.genai.Client", _FakeClient):
+            reply, interaction_id = ai_service._call_gemini("hello", previous_interaction_id="int-1")
+
+        assert reply == "On track!"
+        assert interaction_id == "int-999"
+        assert captured["closed"] is True
+        http_opts = captured["client_kwargs"]["http_options"]
+        assert http_opts.timeout == ai_service.GEMINI_TIMEOUT_MS
+        assert http_opts.retry_options.attempts == 1
+        assert captured["create_kwargs"]["timeout"] == ai_service.GEMINI_TIMEOUT_SECONDS
+    finally:
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        get_settings.cache_clear()

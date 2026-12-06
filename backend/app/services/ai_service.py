@@ -1,10 +1,14 @@
 """MediPal AI Medication Adherence Assistant powered by Google Gemini API."""
 
+import asyncio
 import json
 import logging
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
+import httpx
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
@@ -16,6 +20,13 @@ from app.services.adherence_service import get_adherence_summary
 from app.services.reminder_service import list_medication_history
 
 logger = logging.getLogger(__name__)
+
+GEMINI_TIMEOUT_SECONDS = 25.0
+GEMINI_TIMEOUT_MS = int(GEMINI_TIMEOUT_SECONDS * 1000)
+
+
+class GeminiConfigurationError(RuntimeError):
+    """Raised when GEMINI_API_KEY is missing or still a placeholder."""
 
 SAFETY_NOTICE = (
     "MediPal AI provides general adherence support based on your recorded schedule. "
@@ -130,30 +141,56 @@ def _deterministic_adherence_summary(context: dict, user_question: str | None = 
     return " ".join(parts)
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    """Return True if an exception represents an upstream or async timeout."""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return True
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and isinstance(cause, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return True
+    return getattr(exc, "code", None) in (408, 504)
+
+
+def _safe_error_message(exc: BaseException, secret: str) -> str:
+    """Format an upstream exception message without leaking configured secrets."""
+    msg = f"{type(exc).__name__}: {exc}".strip()
+    if secret and len(secret) > 4:
+        msg = msg.replace(secret, "[REDACTED]")
+    return msg[:300]
+
+
 def _call_gemini(prompt: str, previous_interaction_id: str | None = None) -> tuple[str, str | None]:
     settings = get_settings()
     if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY.startswith("your-"):
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
+        raise GeminiConfigurationError("GEMINI_API_KEY is not configured.")
 
     from google import genai
+    from google.genai import types
 
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    model = (settings.GEMINI_MODEL or "").strip() or "gemini-3.8-flash"
+    http_options = types.HttpOptions(
+        timeout=GEMINI_TIMEOUT_MS,
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
     kwargs: dict = {
-        "model": settings.GEMINI_MODEL,
+        "model": model,
         "input": prompt,
         "system_instruction": SYSTEM_INSTRUCTION,
+        "timeout": GEMINI_TIMEOUT_SECONDS,
     }
     if previous_interaction_id:
         kwargs["previous_interaction_id"] = previous_interaction_id
 
-    interaction = client.interactions.create(**kwargs)
-    text = (interaction.output_text or "").strip()
+    with genai.Client(api_key=settings.GEMINI_API_KEY, http_options=http_options) as client:
+        interaction = client.interactions.create(**kwargs)
+
+    text = (getattr(interaction, "output_text", None) or "").strip()
     if not text:
         raise RuntimeError("Empty response received from Gemini.")
     return text, getattr(interaction, "id", None)
 
 
-def chat_with_assistant(
+async def chat_with_assistant(
     db: Session,
     patient: Patient,
     user_message: str,
@@ -161,7 +198,15 @@ def chat_with_assistant(
     days: int = 30,
 ) -> AIChatResponse:
     settings = get_settings()
-    context = build_adherence_context(db, patient, days=days)
+    try:
+        context = await asyncio.to_thread(build_adherence_context, db, patient, days)
+    except Exception as exc:
+        logger.exception("Failed to build medication adherence context for patient %s", patient.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to load medication adherence data for the AI assistant.",
+        ) from exc
+
     prompt = (
         "Here is the patient's actual recorded medication adherence data from MediPal (JSON):\n"
         f"{json.dumps(context, indent=2)}\n\n"
@@ -169,8 +214,14 @@ def chat_with_assistant(
         "Answer warmly and concisely using ONLY the facts above and following all safety rules."
     )
 
+    started = time.monotonic()
     try:
-        reply, interaction_id = _call_gemini(prompt, previous_interaction_id=previous_interaction_id)
+        reply, interaction_id = await asyncio.wait_for(
+            asyncio.to_thread(_call_gemini, prompt, previous_interaction_id),
+            timeout=GEMINI_TIMEOUT_SECONDS,
+        )
+        elapsed = time.monotonic() - started
+        logger.info("Gemini AI chat completed in %.2fs (model=%s)", elapsed, settings.GEMINI_MODEL)
         return AIChatResponse(
             reply=reply,
             interaction_id=interaction_id,
@@ -179,8 +230,8 @@ def chat_with_assistant(
             safety_notice=SAFETY_NOTICE,
             adherence_snapshot=context["summary"],
         )
-    except Exception as exc:
-        logger.warning("Gemini API unavailable or failed (%s); returning grounded adherence summary.", exc)
+    except GeminiConfigurationError as exc:
+        logger.warning("Gemini API not configured (%s); returning grounded adherence summary.", exc)
         fallback_reply = _deterministic_adherence_summary(context, user_question=user_message)
         return AIChatResponse(
             reply=fallback_reply,
@@ -190,6 +241,33 @@ def chat_with_assistant(
             safety_notice=SAFETY_NOTICE,
             adherence_snapshot=context["summary"],
         )
+    except Exception as exc:
+        elapsed = time.monotonic() - started
+        if _is_timeout_error(exc):
+            logger.error(
+                "Gemini AI chat timed out after %.2fs (limit=%ss, model=%s): %s",
+                elapsed,
+                GEMINI_TIMEOUT_SECONDS,
+                settings.GEMINI_MODEL,
+                exc,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=(
+                    f"MediPal AI timed out after {int(GEMINI_TIMEOUT_SECONDS)} seconds "
+                    "while waiting for the Gemini API. Please try again."
+                ),
+            ) from exc
+
+        logger.exception(
+            "Gemini AI chat failed after %.2fs (model=%s)",
+            elapsed,
+            settings.GEMINI_MODEL,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"MediPal AI upstream error: {_safe_error_message(exc, settings.GEMINI_API_KEY)}",
+        ) from exc
 
 
 def generate_and_save_insights(db: Session, patient: Patient, days: int = 30) -> AIInsight:
