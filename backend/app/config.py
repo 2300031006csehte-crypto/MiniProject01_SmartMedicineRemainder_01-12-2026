@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     CRON_SECRET: str = ""
 
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
 
     REMINDER_GRACE_MINUTES: int = 60
     REMINDER_LOOKAHEAD_DAYS: int = 14

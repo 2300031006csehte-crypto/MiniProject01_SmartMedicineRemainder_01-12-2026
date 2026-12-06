@@ -16,6 +16,7 @@ os.environ["SUPABASE_JWT_SECRET"] = "test-jwt-secret-for-medipal-tests-only-32by
 os.environ["SUPABASE_URL"] = "https://example.supabase.co"
 os.environ["SUPABASE_ANON_KEY"] = "test-anon-key"
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL"] = "gemini-2.5-flash"
 os.environ["REMINDER_GRACE_MINUTES"] = "60"
 
 from app.config import get_settings  # noqa: E402

@@ -160,6 +160,7 @@ def _safe_error_message(exc: BaseException, secret: str) -> str:
 
 
 def _call_gemini(prompt: str, previous_interaction_id: str | None = None) -> tuple[str, str | None]:
+    del previous_interaction_id
     settings = get_settings()
     if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY.startswith("your-"):
         raise GeminiConfigurationError("GEMINI_API_KEY is not configured.")
@@ -167,27 +168,32 @@ def _call_gemini(prompt: str, previous_interaction_id: str | None = None) -> tup
     from google import genai
     from google.genai import types
 
-    model = (settings.GEMINI_MODEL or "").strip() or "gemini-3.8-flash"
+    model = (settings.GEMINI_MODEL or "").strip() or "gemini-2.5-flash"
     http_options = types.HttpOptions(
         timeout=GEMINI_TIMEOUT_MS,
         retry_options=types.HttpRetryOptions(attempts=1),
     )
-    kwargs: dict = {
-        "model": model,
-        "input": prompt,
-        "system_instruction": SYSTEM_INSTRUCTION,
-        "timeout": GEMINI_TIMEOUT_SECONDS,
-    }
-    if previous_interaction_id:
-        kwargs["previous_interaction_id"] = previous_interaction_id
+    thinking_config = (
+        types.ThinkingConfig(thinking_budget=0)
+        if "2.5" in model
+        else None
+    )
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_INSTRUCTION,
+        thinking_config=thinking_config,
+    )
 
     with genai.Client(api_key=settings.GEMINI_API_KEY, http_options=http_options) as client:
-        interaction = client.interactions.create(**kwargs)
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=config,
+        )
 
-    text = (getattr(interaction, "output_text", None) or "").strip()
+    text = (getattr(response, "text", None) or "").strip()
     if not text:
         raise RuntimeError("Empty response received from Gemini.")
-    return text, getattr(interaction, "id", None)
+    return text, None
 
 
 async def chat_with_assistant(

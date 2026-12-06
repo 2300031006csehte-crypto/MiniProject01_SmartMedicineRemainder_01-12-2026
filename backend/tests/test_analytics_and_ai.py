@@ -149,13 +149,13 @@ def test_ai_chat_enforces_timeout_and_upstream_error_responses(
         assert "test-secret-gemini-key-value" not in detail
         assert "[REDACTED]" in detail
 
-        # 3. _call_gemini passes explicit 25s timeout & attempts=1 retry_options to google-genai
+        # 3. _call_gemini passes gemini-2.5-flash, thinking_budget=0, timeout=25000, attempts=1
         captured: dict = {}
 
         class _FakeClient:
             def __init__(self, **kwargs):
                 captured["client_kwargs"] = kwargs
-                self.interactions = SimpleNamespace(create=self._create)
+                self.models = SimpleNamespace(generate_content=self._generate_content)
 
             def __enter__(self):
                 return self
@@ -163,20 +163,21 @@ def test_ai_chat_enforces_timeout_and_upstream_error_responses(
             def __exit__(self, *_args):
                 captured["closed"] = True
 
-            def _create(self, **kwargs):
-                captured["create_kwargs"] = kwargs
-                return SimpleNamespace(output_text="On track!", id="int-999")
+            def _generate_content(self, **kwargs):
+                captured["generate_kwargs"] = kwargs
+                return SimpleNamespace(text="On track!")
 
         with patch("google.genai.Client", _FakeClient):
             reply, interaction_id = ai_service._call_gemini("hello", previous_interaction_id="int-1")
 
         assert reply == "On track!"
-        assert interaction_id == "int-999"
+        assert interaction_id is None
         assert captured["closed"] is True
         http_opts = captured["client_kwargs"]["http_options"]
         assert http_opts.timeout == ai_service.GEMINI_TIMEOUT_MS
         assert http_opts.retry_options.attempts == 1
-        assert captured["create_kwargs"]["timeout"] == ai_service.GEMINI_TIMEOUT_SECONDS
+        assert captured["generate_kwargs"]["model"] == "gemini-2.5-flash"
+        assert captured["generate_kwargs"]["config"].thinking_config.thinking_budget == 0
     finally:
         monkeypatch.setenv("GEMINI_API_KEY", "")
         get_settings.cache_clear()
