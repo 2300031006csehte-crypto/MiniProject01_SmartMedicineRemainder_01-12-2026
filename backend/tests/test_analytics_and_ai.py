@@ -149,7 +149,7 @@ def test_ai_chat_enforces_timeout_and_upstream_error_responses(
         assert "test-secret-gemini-key-value" not in detail
         assert "[REDACTED]" in detail
 
-        # 3. _call_gemini passes gemini-2.5-flash, thinking_budget=0, timeout=25000, attempts=1
+        # 3. _call_gemini passes gemini-3.5-flash-lite, timeout=25000, attempts=1 (without thinking_config)
         captured: dict = {}
 
         class _FakeClient:
@@ -176,8 +176,8 @@ def test_ai_chat_enforces_timeout_and_upstream_error_responses(
         http_opts = captured["client_kwargs"]["http_options"]
         assert http_opts.timeout == ai_service.GEMINI_TIMEOUT_MS
         assert http_opts.retry_options.attempts == 1
-        assert captured["generate_kwargs"]["model"] == "gemini-2.5-flash"
-        assert captured["generate_kwargs"]["config"].thinking_config.thinking_budget == 0
+        assert captured["generate_kwargs"]["model"] == "gemini-3.5-flash-lite"
+        assert captured["generate_kwargs"]["config"].thinking_config is None
     finally:
         monkeypatch.setenv("GEMINI_API_KEY", "")
         get_settings.cache_clear()

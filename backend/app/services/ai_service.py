@@ -168,19 +168,13 @@ def _call_gemini(prompt: str, previous_interaction_id: str | None = None) -> tup
     from google import genai
     from google.genai import types
 
-    model = (settings.GEMINI_MODEL or "").strip() or "gemini-2.5-flash"
+    model = (settings.GEMINI_MODEL or "").strip() or "gemini-3.5-flash-lite"
     http_options = types.HttpOptions(
         timeout=GEMINI_TIMEOUT_MS,
         retry_options=types.HttpRetryOptions(attempts=1),
     )
-    thinking_config = (
-        types.ThinkingConfig(thinking_budget=0)
-        if "2.5" in model
-        else None
-    )
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
-        thinking_config=thinking_config,
     )
 
     with genai.Client(api_key=settings.GEMINI_API_KEY, http_options=http_options) as client:
